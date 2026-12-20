@@ -1,7 +1,9 @@
 (function(){'use strict';
-// A little waltz for two. Twelve bars plus a four-bar turn, scheduled by audio time.
+// A little waltz for two — driven by real HTML5 <audio> (bypasses iOS mute switch!)
+// with WeixinJSBridgeReady unlock and Web Audio fallback.
 function paperWaltz(button) {
-  let ctx, bus, timer, next, n=0, running=false, wanted=false, chosen=false;
+  const audio=document.getElementById('bgm');
+  let ctx, bus, timer, next, n=0, running=false, wanted=false, chosen=false, useFallback=false;
   const beat=60/112;
   const bars=[
     [50,57,62,66,69, [74,0,78,81,83,81]], [45,57,61,64,69,[76,0,0,73,74,76]],
@@ -13,7 +15,13 @@ function paperWaltz(button) {
     [43,55,59,62,66, [71,0,74,0,79,78]], [50,54,57,62,66,[76,74,0,69,66,69]],
     [45,52,55,61,64, [71,0,73,0,76,0]], [38,50,57,62,66,[74,0,0,0,0,0]]
   ];
+  function show(){
+    button.classList.toggle('playing',running);
+    button.setAttribute('aria-pressed',String(running));
+    button.setAttribute('aria-label',running?'暂停音乐':'播放音乐');
+  }
   function tone(midi,time,vol,decay,mode) {
+    if(!ctx||!bus)return;
     const f=440*2**((midi-69)/12);
     const partials=mode==='bell'?[[1,1,1],[2.003,.23,.5],[3.995,.077,.32]]:[[1,1,1],[2,.13,.5]];
     for(const [multiple,level,tail] of partials){
@@ -27,7 +35,7 @@ function paperWaltz(button) {
     }
   }
   function plan(){
-    if(!running)return;
+    if(!running||!useFallback)return;
     if(next<ctx.currentTime-.1)next=ctx.currentTime+.02;
     while(next<ctx.currentTime+.35){
       const a=bars[Math.floor(n/6)%bars.length],i=n%6,m=a[5][i];
@@ -38,34 +46,71 @@ function paperWaltz(button) {
     }
     timer=window.setTimeout(plan,120);
   }
-  function show(){
-    button.classList.toggle('playing',running);
-    button.setAttribute('aria-pressed',String(running));
-    button.setAttribute('aria-label',running?'暂停音乐':'播放音乐');
+  function stopSynth(){
+    clearTimeout(timer);
+    if(bus){try{const t=ctx.currentTime;bus.gain.cancelScheduledValues(t);bus.gain.setTargetAtTime(.0001,t,.025);const prev=bus;setTimeout(()=>{try{prev.disconnect()}catch(_){}},300);}catch(_){}}
   }
-  function stop(){
-    clearTimeout(timer);running=false;show();
-    if(bus){const t=ctx.currentTime;bus.gain.cancelScheduledValues(t);bus.gain.setTargetAtTime(.0001,t,.025);const prev=bus;setTimeout(()=>prev.disconnect(),300);}
-  }
-  function start(){
-    if(running||!wanted||document.hidden)return;
+  function startSynth(){
     try{
       const A=window.AudioContext||window.webkitAudioContext;
       if(!A){button.hidden=true;return}
-      ctx=ctx||new A();if(ctx.state!=='running')ctx.resume().catch(stop);
-      bus=ctx.createGain();bus.gain.value=.79;bus.connect(ctx.destination);
-      next=ctx.currentTime+.41;running=true;show();plan();
-    }catch(_){stop()}
+      ctx=ctx||new A();if(ctx.state!=='running')ctx.resume().catch(()=>{});
+      bus=ctx.createGain();bus.gain.value=.85;bus.connect(ctx.destination);
+      next=ctx.currentTime+.08;running=true;show();plan();
+    }catch(_){running=false;show()}
   }
-  function chime(opening=false){
-    if(!running||!wanted)return;
-    (opening?[74,81,86,90]:[81,86]).forEach((m,i)=>tone(m,ctx.currentTime+.01+i*.084,opening?.102:.061,opening?1.43:.85,'bell'));
+  function stop(){
+    running=false;
+    if(audio){try{audio.pause()}catch(_){}}
+    stopSynth();
+    show();
   }
-  button.addEventListener('click',()=>{chosen=true;wanted=!running;if(wanted){start();chime()}else stop()});
+  function start(){
+    if(!wanted||document.hidden)return;
+    if(audio&&!useFallback){
+      if(!audio.paused&&!audio.ended){running=true;show();return;}
+      audio.volume=0.92;
+      audio.muted=false;
+      const p=audio.play();
+      if(p&&typeof p.then==='function'){
+        p.then(()=>{running=true;show();}).catch(()=>{
+          running=false;show();
+        });
+      }else{
+        running=!audio.paused;show();
+      }
+      return;
+    }
+    if(!running)startSynth();
+  }
+  if(audio){
+    audio.addEventListener('playing',()=>{running=true;show();});
+    audio.addEventListener('pause',()=>{if(!wanted){running=false;show();}});
+    audio.addEventListener('error',()=>{useFallback=true;if(wanted)startSynth();});
+  }
+  function chime(){/* Keep single clean media audio channel on mobile so iOS/WeChat never ducks or interrupts BGM */}
+  button.addEventListener('click',()=>{
+    chosen=true;
+    wanted=!running;
+    if(wanted)start();else stop();
+  });
+  // WeChat built-in browser automatic playback unlock hook
+  function tryWeChatAuto(){
+    if(chosen||running||document.hidden)return;
+    wanted=true;
+    start();
+  }
+  document.addEventListener('WeixinJSBridgeReady',tryWeChatAuto,false);
+  if(typeof window.WeixinJSBridge==='object'&&typeof window.WeixinJSBridge.invoke==='function'){
+    try{window.WeixinJSBridge.invoke('getNetworkType',{},tryWeChatAuto);}catch(_){}
+  }
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else if(wanted)start()});
   window.addEventListener('pagehide',stop);
   window.addEventListener('pageshow',()=>{if(wanted)start()});
-  return {open(){if(!chosen)wanted=true;start();chime(true)},chime};
+  return {
+    open(){if(!chosen)wanted=true;start();},
+    chime
+  };
 }
 
 const book=document.querySelector('#book'),pages=Array.from(book.querySelectorAll('.leaf'));
@@ -161,7 +206,7 @@ function finish(commit,keyboard=false){
 function settle(commit,keyboard){
   const t=activeTurn;if(!t)return;
   if(commit){
-    if(page===0)song.open();else song.chime();
+    song.open();
     if(document.activeElement?.closest('.leaf'))document.activeElement.blur();
   }
   const initial=t.p,dest=commit?1:0,dist=Math.abs(dest-initial);
